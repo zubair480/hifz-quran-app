@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell($env:ANDROID_HOME; $env:ANDROID_SDK_ROOT; Get-ChildItem \"$env:LOCALAPPDATA\\\\Android\\\\Sdk\" -ErrorAction SilentlyContinue | Select-Object Name)",
+      "Bash(/c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe shell *)",
+      "Bash(MSYS_NO_PATHCONV=1 /c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe shell uiautomator dump /sdcard/ui.xml)",
+      "Bash(MSYS_NO_PATHCONV=1 /c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe pull /sdcard/ui.xml /c/Users/zubai/AppData/Local/Temp/claude/C--Users-zubai-OneDrive-Desktop-job-hifz/543592c1-a2d8-4bbf-a9de-ecce07d2c582/scratchpad/ui.xml)",
+      "Bash(/c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe exec-out *)",
+      "Bash(ADB=\"/c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe\" *)",
+      "Bash(MSYS_NO_PATHCONV=1 /c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe exec-out run-as com.hifz.app cat files/hifz_state.json)",
+      "Bash(/c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe logcat *)",
+      "Bash(MSYS_NO_PATHCONV=1 /c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe shell uiautomator dump /sdcard/u.xml)",
+      "Bash(MSYS_NO_PATHCONV=1 /c/Users/zubai/AppData/Local/Android/Sdk/platform-tools/adb.exe exec-out cat /sdcard/u.xml)"
+    ]
+  }
+}
