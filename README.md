@@ -3,6 +3,22 @@
 Android-first Qur'an memorization and recitation app for teens/adults memorizing solo.
 Native **Kotlin + Jetpack Compose** (Material 3), single module, no backend required.
 
+## 📲 Download & install on your Android phone
+
+**➡️ [Download Hifz-v1.0.0.apk](https://github.com/zubair480/hifz-quran-app/releases/download/v1.0.0/Hifz-v1.0.0.apk)** (about 22 MB) — or open the [Releases page](https://github.com/zubair480/hifz-quran-app/releases/latest) and download the `.apk` under **Assets**.
+
+No account, no Play Store, no computer needed. Just follow these steps **on the phone itself**:
+
+1. **Open the download link above on your Android phone** (tap it, or type it into your phone's browser). The file **Hifz-v1.0.0.apk** starts downloading.
+2. When it finishes, **tap the file** — from the download bar, your notifications, or your **Files** app → **Downloads**.
+3. The first time, Android will say *"For your security, your phone can't install unknown apps from this source."* Tap **Settings**, turn on **Allow from this source** (also called *Install unknown apps*), then tap **Back** and press **Install**.
+4. If a **Play Protect** warning pops up (*"unsafe app"*), tap **More details → Install anyway**. This is normal for apps installed outside the Play Store.
+5. Tap **Open** and start memorizing. 🎉
+
+**Requirements:** Android 8.0 or newer. This is an Android app — it does **not** run on iPhone/iPad or on a computer.
+
+> This is a debug build (unsigned), meant for direct installation. Audio streams over the internet by default; you can download reciters in **Settings** for fully offline use.
+
 ## Visual identity
 
 Deep green (`#0f2b21` / `#123024`) with gold accents (`#c9a35e` / `#ddb96e`) and warm cream
