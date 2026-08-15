@@ -3,6 +3,7 @@ package com.hifz.app.audio
 import android.content.Context
 import android.media.MediaPlayer
 import android.widget.Toast
+import com.hifz.app.data.QuranData
 import com.hifz.app.data.Reciter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,10 +19,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/**
- * Live playback position of one ayah clip, used to drive word-by-word highlighting.
- * [playIndex]/[playTotal] track which repetition of a looped range this is (1-based).
- */
 data class PlaybackProgress(
     val ayahKey: String,
     val positionMs: Int,
@@ -30,19 +27,21 @@ data class PlaybackProgress(
     val playTotal: Int = 1,
 )
 
-/**
- * Streams per-ayah reciter audio from the CDN, preferring files downloaded
- * for offline use. Also fakes word-level playback by seeking to the word's
- * proportional position in the ayah clip.
- */
+data class CurrentPlaybackInfo(
+    val surahName: String,
+    val ayahNumber: Int,
+)
+
 class AyahAudioPlayer(private val context: Context) {
 
     private var player: MediaPlayer? = null
+    private var preloadPlayer: MediaPlayer? = null
+    private var preloadAyah: Int? = null
+    private var preloadReady = false
     private var wordStopJob: Job? = null
     private var progressJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    // Sequential/looped playback queue: (globalAyah, ayahKey, playIndex).
     private var seq: List<Triple<Int, String, Int>> = emptyList()
     private var seqPos = 0
     private var seqReciter: Reciter? = null
@@ -51,23 +50,45 @@ class AyahAudioPlayer(private val context: Context) {
     private var seqEveryAyah = false
     private var seqOnComplete: () -> Unit = {}
     private var gapJob: Job? = null
-    // Show the "couldn't load" toast at most once per playback request.
     private var errorNotified = false
+
+    private var resumeInfo: ResumeInfo? = null
+    private data class ResumeInfo(
+        val reciter: Reciter,
+        val globalAyah: Int,
+        val ayahKey: String,
+        val playIndex: Int,
+        val playTotal: Int,
+    )
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying
 
-    /** True while a clip is being prepared (buffering) but not yet sounding. */
     private val _isPreparing = MutableStateFlow(false)
     val isPreparing: StateFlow<Boolean> = _isPreparing
 
-    /** Seconds remaining in the silent gap between repeats (0 = not pausing). */
     private val _pauseSeconds = MutableStateFlow(0)
     val pauseSeconds: StateFlow<Int> = _pauseSeconds
 
-    /** Live position of the currently playing ayah clip, for word-by-word highlighting. */
     private val _progress = MutableStateFlow<PlaybackProgress?>(null)
     val progress: StateFlow<PlaybackProgress?> = _progress
+
+    private val quran = QuranData.get(context)
+
+    fun currentPlaybackInfo(): CurrentPlaybackInfo? {
+        val info = resumeInfo ?: return null
+        val ref = quran.refFromGlobal(info.globalAyah)
+        return CurrentPlaybackInfo(
+            surahName = quran.surah(ref.surah).englishName,
+            ayahNumber = ref.ayah,
+        )
+    }
+
+    /** Returns the first and last global ayah numbers of the current sequence, or null. */
+    fun playingRange(): Pair<Int, Int>? {
+        if (seq.isEmpty()) return null
+        return Pair(seq.first().first, seq.last().first)
+    }
 
     private fun localFile(reciter: Reciter, globalAyah: Int): File =
         File(File(context.filesDir, "audio/${reciter.id}"), "$globalAyah.mp3")
@@ -90,17 +111,11 @@ class AyahAudioPlayer(private val context: Context) {
         errorNotified = false
         startOne(reciter, globalAyah, ayahKey, 1, 1) {
             _isPlaying.value = false
+            AudioPlaybackService.stop(context)
             onDone()
         }
     }
 
-    /**
-     * Plays [ayat] (each a globalAyah + ayahKey) in order, looped end-to-end
-     * [repeats] times, with [gapMs] of silence between repeats (for reciting
-     * from memory). The word highlight follows across every ayah, each clip
-     * reports which repetition it belongs to, and [onComplete] fires once the
-     * whole run finishes on its own (not when [stop] is called).
-     */
     fun playSequence(
         reciter: Reciter,
         ayat: List<Pair<Int, String>>,
@@ -125,18 +140,38 @@ class AyahAudioPlayer(private val context: Context) {
         playSeqStep()
     }
 
-    /**
-     * Swap the reciter mid-playback: immediately restarts the currently-sounding
-     * ayah (and the rest of the queued sequence) with [reciter]. No-op if nothing
-     * is playing — the caller just updates its selection for the next play.
-     */
     fun changeReciter(reciter: Reciter) {
         if (seq.isEmpty()) return
         seqReciter = reciter
         gapJob?.cancel()
         gapJob = null
         _pauseSeconds.value = 0
+        clearPreload()
         playSeqStep()
+    }
+
+    fun pause() {
+        player?.let {
+            if (it.isPlaying) {
+                it.pause()
+                _isPlaying.value = false
+                AudioPlaybackService.updatePlayState(context, false)
+                return
+            }
+        }
+    }
+
+    fun resume() {
+        if (resumeInfo != null && player != null) {
+            val info = resumeInfo!!
+            if (!player!!.isPlaying) {
+                player!!.start()
+                _isPlaying.value = true
+                AudioPlaybackService.updatePlayState(context, true)
+                startProgress(player!!, info.ayahKey, info.playIndex, info.playTotal)
+                return
+            }
+        }
     }
 
     private fun playSeqStep() {
@@ -157,9 +192,35 @@ class AyahAudioPlayer(private val context: Context) {
                 if ((seqEveryAyah || crossingRepeat) && seqGapMs > 0) startGap() else playSeqStep()
             }
         }
+        val preloadPos = seqPos + 1
+        if (preloadPos < seq.size) preloadNext(reciter, seq[preloadPos].first)
     }
 
-    /** Counts down the between-repeats silence, then resumes; keeps isPlaying true. */
+    private fun preloadNext(reciter: Reciter, globalAyah: Int) {
+        preloadPlayer?.release()
+        preloadPlayer = null
+        preloadAyah = null
+        preloadReady = false
+        val mp = MediaPlayer()
+        try {
+            mp.setDataSource(sourceFor(reciter, globalAyah))
+            mp.setOnPreparedListener { preloadReady = true }
+            mp.setOnErrorListener { _, _, _ -> preloadPlayer = null; preloadAyah = null; true }
+            mp.prepareAsync()
+            preloadPlayer = mp
+            preloadAyah = globalAyah
+        } catch (e: Exception) {
+            mp.release()
+        }
+    }
+
+    private fun clearPreload() {
+        preloadPlayer?.release()
+        preloadPlayer = null
+        preloadAyah = null
+        preloadReady = false
+    }
+
     private fun startGap() {
         gapJob?.cancel()
         gapJob = scope.launch {
@@ -178,6 +239,8 @@ class AyahAudioPlayer(private val context: Context) {
         seq = emptyList()
         _isPlaying.value = false
         _pauseSeconds.value = 0
+        clearPreload()
+        AudioPlaybackService.stop(context)
         val cb = seqOnComplete
         seqOnComplete = {}
         cb()
@@ -192,41 +255,56 @@ class AyahAudioPlayer(private val context: Context) {
         onDone: () -> Unit,
     ) {
         stopPlayer()
-        val mp = MediaPlayer()
+        val isPreloaded = preloadAyah == globalAyah && preloadPlayer != null
+        val mp = if (isPreloaded) {
+            val p = preloadPlayer!!
+            preloadPlayer = null
+            preloadAyah = null
+            p
+        } else {
+            MediaPlayer()
+        }
         player = mp
+        resumeInfo = ayahKey?.let { ResumeInfo(reciter, globalAyah, it, playIndex, playTotal) }
         _isPreparing.value = true
         try {
-            mp.setDataSource(sourceFor(reciter, globalAyah))
+            if (!isPreloaded) mp.setDataSource(sourceFor(reciter, globalAyah))
             mp.setOnPreparedListener {
                 _isPreparing.value = false
-                it.start()
+                if (!it.isPlaying) it.start()
                 _isPlaying.value = true
                 if (ayahKey != null) startProgress(mp, ayahKey, playIndex, playTotal)
             }
             mp.setOnCompletionListener {
                 clearProgress()
-                // Advance on the next main-loop tick so we don't release this
-                // MediaPlayer from inside its own completion callback (which can
-                // abort the loop on some devices).
+                resumeInfo = null
                 scope.launch { onDone() }
             }
             mp.setOnErrorListener { _, _, _ ->
                 _isPreparing.value = false
                 clearProgress()
+                resumeInfo = null
                 if (!isDownloaded(reciter, globalAyah)) notifyLoadError()
                 scope.launch { onDone() }
                 true
             }
-            mp.prepareAsync()
+            if (isPreloaded && preloadReady) {
+                _isPreparing.value = false
+                mp.start()
+                _isPlaying.value = true
+                if (ayahKey != null) startProgress(mp, ayahKey, playIndex, playTotal)
+            } else {
+                mp.prepareAsync()
+            }
         } catch (e: Exception) {
             _isPreparing.value = false
             clearProgress()
+            resumeInfo = null
             if (!isDownloaded(reciter, globalAyah)) notifyLoadError()
             onDone()
         }
     }
 
-    /** Once per playback request, tell the user a stream couldn't be reached. */
     private fun notifyLoadError() {
         if (errorNotified) return
         errorNotified = true
@@ -259,10 +337,6 @@ class AyahAudioPlayer(private val context: Context) {
         _progress.value = null
     }
 
-    /**
-     * Plays roughly just [wordIndex] of [wordCount] by seeking proportionally
-     * into the clip. Real word timings replace this once alignment data exists.
-     */
     fun playWord(reciter: Reciter, globalAyah: Int, wordIndex: Int, wordCount: Int) {
         stop()
         val mp = MediaPlayer()
@@ -284,15 +358,20 @@ class AyahAudioPlayer(private val context: Context) {
                     stop()
                 }
             }
-            mp.setOnCompletionListener { _isPlaying.value = false }
-            mp.setOnErrorListener { _, _, _ -> _isPlaying.value = false; true }
+            mp.setOnCompletionListener {
+                _isPlaying.value = false
+                AudioPlaybackService.stop(context)
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                _isPlaying.value = false; AudioPlaybackService.stop(context); true
+            }
             mp.prepareAsync()
         } catch (e: Exception) {
             _isPlaying.value = false
+            AudioPlaybackService.stop(context)
         }
     }
 
-    /** Tears down the current MediaPlayer but keeps any pending sequence. */
     private fun stopPlayer() {
         wordStopJob?.cancel()
         wordStopJob = null
@@ -320,9 +399,11 @@ class AyahAudioPlayer(private val context: Context) {
         _isPreparing.value = false
         stopPlayer()
         _isPlaying.value = false
+        resumeInfo = null
+        clearPreload()
+        AudioPlaybackService.stop(context)
     }
 
-    /** Downloads one ayah's audio for offline playback. Returns success. */
     suspend fun downloadAyah(reciter: Reciter, globalAyah: Int): Boolean =
         withContext(Dispatchers.IO) {
             val target = localFile(reciter, globalAyah)
@@ -345,8 +426,18 @@ class AyahAudioPlayer(private val context: Context) {
             }
         }
 
+    private fun downloadDir(reciter: Reciter): File =
+        File(context.filesDir, "audio/${reciter.id}")
+
     fun downloadedCount(reciter: Reciter): Int =
-        File(context.filesDir, "audio/${reciter.id}").listFiles()?.count {
-            it.extension == "mp3"
-        } ?: 0
+        downloadDir(reciter).listFiles()?.count { it.extension == "mp3" } ?: 0
+
+    /** Total bytes stored on disk for this reciter's downloaded ayat. */
+    fun downloadedBytes(reciter: Reciter): Long =
+        downloadDir(reciter).listFiles()?.sumOf { it.length() } ?: 0L
+
+    /** Removes all downloaded audio for this reciter. */
+    fun deleteDownloads(reciter: Reciter) {
+        downloadDir(reciter).deleteRecursively()
+    }
 }

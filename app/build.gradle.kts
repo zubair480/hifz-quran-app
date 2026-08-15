@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.hifz.app"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.hifz.app"

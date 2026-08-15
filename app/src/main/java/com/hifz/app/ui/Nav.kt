@@ -4,7 +4,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoStories
@@ -20,8 +23,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -99,10 +104,21 @@ fun HifzNavHost(app: HifzApplication, state: AppState) {
             }
         },
     ) { padding ->
+        // Center content and cap its width on large screens (tablets, landscape,
+        // foldables) so lines don't stretch uncomfortably wide; a no-op on phones
+        // narrower than the cap.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
         NavHost(
             navController = navController,
             startDestination = if (state.prefs.onboarded) Routes.HOME else Routes.ONBOARDING,
-            modifier = Modifier.padding(padding),
+            modifier = Modifier
+                .widthIn(max = 640.dp)
+                .fillMaxSize(),
             enterTransition = { fadeIn(tween(240)) + scaleIn(initialScale = 0.98f, animationSpec = tween(240)) },
             exitTransition = { fadeOut(tween(180)) },
             popEnterTransition = { fadeIn(tween(240)) },
@@ -143,6 +159,7 @@ fun HifzNavHost(app: HifzApplication, state: AppState) {
             }
             composable(Routes.STATS) { StatsScreen(app, onBack = { navController.popBackStack() }) }
             composable(Routes.SETTINGS) { SettingsScreen(app, onBack = { navController.popBackStack() }) }
+        }
         }
     }
 }

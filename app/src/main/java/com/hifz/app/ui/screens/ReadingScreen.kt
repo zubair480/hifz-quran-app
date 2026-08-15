@@ -34,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -86,21 +85,19 @@ fun ReadingScreen(app: HifzApplication) {
 
     val ayat = remember(surahNumber) { (1..surah.ayahCount).map { AyahRef(surahNumber, it) } }
 
-    // Leaving this surah (or the screen) stops playback.
-    DisposableEffect(surahNumber) { onDispose { app.audioPlayer.stop() } }
-
-    // Start each surah from the top (Bismillah / ayah 1).
-    LaunchedEffect(surahNumber) { listState.scrollToItem(0) }
-
-    // Honor a jump requested from elsewhere (e.g. Home's "Ayah of the day").
+    // Honour a jump requested from elsewhere (e.g. Home's "Ayah of the day").
     LaunchedEffect(Unit) {
         app.pendingReadSurah.collect { target ->
             if (target != null) {
+                app.audioPlayer.stop()
                 surahNumber = target.coerceIn(1, 114)
                 app.pendingReadSurah.value = null
             }
         }
     }
+
+    // Start each surah from the top (Bismillah / ayah 1).
+    LaunchedEffect(surahNumber) { listState.scrollToItem(0) }
 
     // Follow the audio: keep the sounding ayah in view.
     LaunchedEffect(progress?.ayahKey) {

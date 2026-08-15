@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -153,13 +155,27 @@ private class MemorizeSession(val app: HifzApplication) {
      * Contiguous ayat to show on screen: spans both the layered ayat and the
      * selected range, so a chosen/played sub-range is always visible with the
      * surrounding ayat above and below it.
+     *
+     * [progress] is also merged in so the currently-sounding ayah stays visible
+     * even if the session state was lost and recreated (e.g. navigating away
+     * and back while audio continues).
      */
-    fun displayRefs(): List<AyahRef> {
+    fun displayRefs(progress: PlaybackProgress? = null): List<AyahRef> {
         val inSurah = planned.filter { it.surah == surah }.map { it.ayah }
         val loLayered = inSurah.minOrNull() ?: current.ayah
         val hiLayered = inSurah.maxOrNull() ?: current.ayah
-        val from = minOf(loLayered, rangeLoAyah).coerceIn(1, surahAyahCount)
-        val to = maxOf(hiLayered, rangeHiAyah).coerceIn(1, surahAyahCount)
+        var from = minOf(loLayered, rangeLoAyah).coerceIn(1, surahAyahCount)
+        var to = maxOf(hiLayered, rangeHiAyah).coerceIn(1, surahAyahCount)
+        // Keep the full sequence range visible (survives tab switch)
+        val seqRange = app.audioPlayer.playingRange()
+        if (seqRange != null) {
+            val firstRef = quran.refFromGlobal(seqRange.first)
+            val lastRef = quran.refFromGlobal(seqRange.second)
+            if (firstRef.surah == surah) {
+                from = minOf(from, firstRef.ayah)
+                to = maxOf(to, lastRef.ayah)
+            }
+        }
         return (from..to).map { AyahRef(surah, it) }
     }
 
@@ -249,6 +265,10 @@ fun MemorizeScreen(app: HifzApplication) {
     var showRangePicker by remember { mutableStateOf(false) }
     var showListenDone by remember { mutableStateOf(false) }
     val ayahListState = rememberLazyListState()
+    // Cap the scrollable ayah list to a fraction of screen height so it adapts to
+    // short (landscape) and tall devices instead of a single fixed height.
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val ayahListMaxHeight = (screenHeightDp * 0.42f).dp.coerceIn(200.dp, 360.dp)
     val micPulse by rememberInfiniteTransition(label = "mic").animateFloat(
         initialValue = 1f,
         targetValue = 1.12f,
@@ -337,7 +357,7 @@ fun MemorizeScreen(app: HifzApplication) {
 
         // Ayah view: shows the ayat being played/recited (layered + selected range),
         // auto-scrolling to keep the sounding ayah in view with prev/upcoming around it.
-        val displayed = session.displayRefs()
+        val displayed = session.displayRefs(progress)
         LaunchedEffect(progress?.ayahKey, displayed.size) {
             val key = progress?.ayahKey ?: return@LaunchedEffect
             val idx = displayed.indexOfFirst { it.key == key }
@@ -352,7 +372,7 @@ fun MemorizeScreen(app: HifzApplication) {
                     state = ayahListState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp),
+                        .heightIn(max = ayahListMaxHeight),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(displayed, key = { it.key }) { ref ->
@@ -581,12 +601,14 @@ fun MemorizeScreen(app: HifzApplication) {
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedButton(
                 onClick = { listenSelectedRange() },
                 shape = RoundedCornerShape(50),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 if (isPreparing) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Gold)
@@ -604,6 +626,7 @@ fun MemorizeScreen(app: HifzApplication) {
                         isPlaying -> "Stop"
                         else -> "Listen ${repeatCount}×"
                     },
+                    maxLines = 1,
                 )
             }
 
@@ -612,7 +635,7 @@ fun MemorizeScreen(app: HifzApplication) {
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .scale(if (isRecording) micPulse else 1f)
-                    .size(72.dp)
+                    .size(68.dp)
                     .clip(CircleShape)
                     .background(if (isRecording) MistakeRed else Gold)
                     .clickable { toggleRecording() },
@@ -621,7 +644,7 @@ fun MemorizeScreen(app: HifzApplication) {
                     if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
                     contentDescription = if (isRecording) "Stop and score" else "Recite",
                     tint = Color.White,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(30.dp),
                 )
             }
 
@@ -630,10 +653,12 @@ fun MemorizeScreen(app: HifzApplication) {
                 enabled = session.hasNext(),
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(containerColor = Gold),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Filled.Check, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Add next ayah", fontWeight = FontWeight.Bold)
+                Text("Add next", fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
       }
